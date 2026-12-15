@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 from typing import Optional, List
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from fastapi.responses import JSONResponse
@@ -18,7 +18,6 @@ from Python.conJARG import check_jargon
 from Python.conASK import ask_condition, check_emergency
 from Python.model import get_model, get_model_status
 from Python.database import (
-    init_db,
     get_db_session,
     create_user_profile,
     get_user_profile,
@@ -38,8 +37,6 @@ from Python.database import (
 
 router = APIRouter()
 
-# Initialize database on startup
-init_db()
 
 logger = logging.getLogger(__name__)
 
@@ -88,8 +85,8 @@ class UserProfileCreate(BaseModel):
     country: str = Field(..., min_length=1, max_length=100, description="User's country")
     language: str = Field(..., description="Preferred language")
     interests: str = Field(default="", max_length=500, description="Interests/hobbies")
-    conditions: List[str] = Field(default=[], description="Medical conditions")
-    medications: List[str] = Field(default=[], description="Current medications")
+    conditions: List[str] = Field(default_factory=list, description="Medical conditions")
+    medications: List[str] = Field(default_factory=list, description="Current medications")
     privacy_store_conversations: bool = Field(default=True)
     privacy_analytics_opt_in: bool = Field(default=False)
     privacy_share_usage_data: bool = Field(default=False)
@@ -111,7 +108,7 @@ class ConversationCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     language: str
     feature_type: str = Field(..., pattern="^(conDET|conEX|conJARG|conASK)$")
-    tags: List[str] = Field(default=[])
+    tags: List[str] = Field(default_factory=list)
 
 
 class ApiResponse(BaseModel):
@@ -160,10 +157,19 @@ def save_interaction(
         return None
 
     try:
+        # Respect the profile's explicit history privacy preference and avoid
+        # creating orphaned history for unknown profile IDs.
+        profile = get_user_profile(db, user_profile_id)
+        if not profile or not profile.privacy_store_conversations:
+            return None
+
         # Get or create conversation
         conv = None
         if conversation_id:
-            conv = get_conversation(db, conversation_id)
+            candidate = get_conversation(db, conversation_id)
+            # Never append messages to a conversation owned by another profile.
+            if candidate and candidate.user_profile_id == user_profile_id:
+                conv = candidate
 
         if not conv:
             title = user_input[:80] + ("..." if len(user_input) > 80 else "")
@@ -214,7 +220,7 @@ async def health_check():
         "service": "conMED API",
         "version": "1.0.0",
         "model": model_status,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 

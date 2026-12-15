@@ -5,7 +5,6 @@ Loads the MedGemma model lazily on first request.
 import os
 import logging
 from typing import Optional, Tuple
-from functools import lru_cache
 
 from pathlib import Path
 from dotenv import load_dotenv
@@ -46,21 +45,35 @@ def _get_torch_dtype():
         "bfloat16": torch.bfloat16,
         "float32": torch.float32,
     }
-    return dtype_map.get(TORCH_DTYPE_STR, torch.float16)
+    if TORCH_DTYPE_STR not in dtype_map:
+        raise ValueError(
+            f"Unsupported TORCH_DTYPE={TORCH_DTYPE_STR!r}; use float16, bfloat16, or float32."
+        )
+    return dtype_map[TORCH_DTYPE_STR]
 
 
 def _get_device() -> str:
     """Determine the best available device."""
     import torch
 
-    if DEVICE_PREF != "auto":
-        return DEVICE_PREF
+    if DEVICE_PREF == "auto":
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+        return "cpu"
 
-    if torch.backends.mps.is_available():
-        return "mps"
-    elif torch.cuda.is_available():
+    if DEVICE_PREF == "cuda":
+        if not torch.cuda.is_available():
+            raise RuntimeError("DEVICE=cuda was selected, but CUDA is not available.")
         return "cuda"
-    return "cpu"
+    if DEVICE_PREF == "mps":
+        if not torch.backends.mps.is_available():
+            raise RuntimeError("DEVICE=mps was selected, but Apple Metal (MPS) is not available.")
+        return "mps"
+    if DEVICE_PREF == "cpu":
+        return "cpu"
+    raise ValueError("Unsupported DEVICE setting; use auto, cuda, mps, or cpu.")
 
 
 def _load_model() -> Tuple[object, object]:
@@ -69,28 +82,38 @@ def _load_model() -> Tuple[object, object]:
 
     try:
         import torch
-        from transformers import AutoModelForCausalLM, AutoTokenizer
+        from transformers import AutoModelForImageTextToText, AutoProcessor
 
         device = _get_device()
         torch_dtype = _get_torch_dtype()
+        if device == "cpu" and torch_dtype == torch.float16:
+            # CPU float16 kernels are not broadly supported. Use float32 for
+            # compatibility (at the cost of substantially more RAM).
+            torch_dtype = torch.float32
 
         logger.info(f"Loading model {MODEL_ID} on {device} with {torch_dtype}")
 
-        # Pass the token explicitly so private/gated Hub repositories can be
-        # downloaded without exposing credentials to the frontend.
-        tokenizer = AutoTokenizer.from_pretrained(
+        # MedGemma 1.5 is a multimodal image-text model, so it requires its
+        # matching processor and image-text model class, even for text input.
+        processor = AutoProcessor.from_pretrained(
             MODEL_ID,
             token=HF_TOKEN or None,
         )
-        model = AutoModelForCausalLM.from_pretrained(
-            MODEL_ID,
-            torch_dtype=torch_dtype,
-            device_map=device,
-            low_cpu_mem_usage=True,
-            token=HF_TOKEN or None,
-        )
+        load_kwargs = {
+            "torch_dtype": torch_dtype,
+            "low_cpu_mem_usage": True,
+            "token": HF_TOKEN or None,
+        }
+        # `device_map` accepts a placement map/strategy, not a bare device
+        # name. Place the whole model on the selected CUDA device.
+        if device == "cuda":
+            load_kwargs["device_map"] = {"": "cuda:0"}
 
-        _TOKENIZER = tokenizer
+        model = AutoModelForImageTextToText.from_pretrained(MODEL_ID, **load_kwargs)
+        if device != "cuda":
+            model = model.to(device)
+
+        _TOKENIZER = processor
         _MODEL = model
         _MODEL_LOAD_ERROR = None
         logger.info("Model loaded successfully")
@@ -140,11 +163,10 @@ def query_medgemma(
     user_message: str,
     max_new_tokens: int = 1024,
 ) -> str:
-    """
-    Query the MedGemma model with a system prompt and user message.
-    Returns the model response with disclaimer appended.
-    """
+    """Query MedGemma using its processor's text chat template."""
     try:
+        import torch
+
         messages = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_message},
@@ -152,25 +174,26 @@ def query_medgemma(
 
         inputs = tokenizer.apply_chat_template(
             messages,
+            tokenize=True,
+            return_dict=True,
             return_tensors="pt",
             add_generation_prompt=True,
         ).to(model.device)
 
-        outputs = model.generate(
-            inputs,
-            max_new_tokens=max_new_tokens,
-            do_sample=False,
-            temperature=None,
-            top_p=None,
-            top_k=None,
-        )
+        with torch.inference_mode():
+            outputs = model.generate(
+                **inputs,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+            )
 
+        input_length = inputs["input_ids"].shape[-1]
         response = tokenizer.decode(
-            outputs[0][inputs.shape[-1]:],
+            outputs[0][input_length:],
             skip_special_tokens=True,
         )
         return response + "\n\n" + DISCLAIMER_TEXT
 
     except Exception as e:
-        logger.error(f"Model inference error: {e}")
+        logger.error("Model inference error: %s", e)
         raise RuntimeError(f"Model inference failed: {e}") from e

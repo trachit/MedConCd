@@ -22,7 +22,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # CORS configuration
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",")
+CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if origin.strip()]
 CONMED_API_ACCESS_KEY = os.getenv("CONMED_API_ACCESS_KEY")
 CONMED_REQUIRE_API_KEY = os.getenv("CONMED_REQUIRE_API_KEY", "false").lower() == "true"
 

@@ -4,9 +4,10 @@ Uses SQLAlchemy with SQLite for simplicity.
 """
 import os
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any
 from contextlib import contextmanager
+from pathlib import Path
 
 from sqlalchemy import (
     create_engine,
@@ -29,7 +30,8 @@ from sqlalchemy.pool import StaticPool
 
 from dotenv import load_dotenv
 
-load_dotenv()
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 # Database configuration
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./conmed.db")
@@ -66,8 +68,8 @@ class UserProfileDB(Base):
     privacy_share_usage_data = Column(Boolean, default=False)
     onboarding_completed = Column(Boolean, default=False)
     onboarding_completed_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
 
 class ConversationDB(Base):
@@ -82,8 +84,8 @@ class ConversationDB(Base):
     tags = Column(Text, nullable=True)  # JSON array
     message_count = Column(Integer, default=0)
     last_message_preview = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
-    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     # Relationship
     messages = relationship("MessageDB", back_populates="conversation", cascade="all, delete-orphan", lazy="dynamic")
@@ -103,7 +105,7 @@ class MessageDB(Base):
     response_time_ms = Column(Integer, nullable=True)
     structured_response = Column(Text, nullable=True)  # JSON
     emergency_notice = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow, index=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), index=True)
 
     # Relationship
     conversation = relationship("ConversationDB", back_populates="messages")
@@ -165,7 +167,7 @@ def create_user_profile(
         privacy_analytics_opt_in=privacy_analytics_opt_in,
         privacy_share_usage_data=privacy_share_usage_data,
         onboarding_completed=True,
-        onboarding_completed_at=datetime.utcnow(),
+        onboarding_completed_at=datetime.now(timezone.utc),
     )
     session.add(profile)
     session.flush()
@@ -198,7 +200,7 @@ def update_user_profile(session: Session, profile_id: str, **kwargs) -> Optional
         if hasattr(profile, key):
             setattr(profile, key, value)
 
-    profile.updated_at = datetime.utcnow()
+    profile.updated_at = datetime.now(timezone.utc)
     session.flush()
     return profile
 
@@ -276,7 +278,7 @@ def add_message(
     if conversation:
         conversation.message_count += 1
         conversation.last_message_preview = content[:200]
-        conversation.updated_at = datetime.utcnow()
+        conversation.updated_at = datetime.now(timezone.utc)
 
     session.flush()
     return message

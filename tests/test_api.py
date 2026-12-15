@@ -175,3 +175,98 @@ def test_api_key_protects_profile_and_conversations(client, monkeypatch):
         headers={"Authorization": "Bearer test-deployment-key"},
     )
     assert authorized.status_code == 404
+
+
+def test_profile_history_opt_out_is_respected(client, monkeypatch):
+    profile = client.post("/api/user/profile", json={
+        "age_group": "Adult (26-60)",
+        "country": "Japan",
+        "language": "English",
+        "privacy_store_conversations": False,
+    })
+    profile_id = profile.json()["data"]["id"]
+
+    monkeypatch.setattr(routes, "get_model", lambda: (None, None))
+    monkeypatch.setattr(routes, "check_symptoms", lambda *args, **kwargs: "General information. Disclaimer.")
+    result = client.post("/api/conDET", json={
+        "symptoms": "A mild headache for a day",
+        "user_profile_id": profile_id,
+        "save_to_history": True,
+    })
+
+    assert result.status_code == 200
+    assert result.json()["conversation_id"] is None
+    listing = client.get("/api/conversations", params={"profile_id": profile_id})
+    assert listing.json()["data"]["conversations"] == []
+
+
+def test_medgemma_loader_uses_multimodal_model_class_and_valid_device_map(monkeypatch):
+    import sys
+    from types import ModuleType
+    from Python import model as model_module
+
+    calls = {}
+
+    class FakeProcessor:
+        @classmethod
+        def from_pretrained(cls, model_id, **kwargs):
+            calls["processor"] = (model_id, kwargs)
+            return cls()
+
+    class FakeModel:
+        device = "cpu"
+
+        def to(self, device):
+            calls["device"] = device
+            return self
+
+        @classmethod
+        def from_pretrained(cls, model_id, **kwargs):
+            calls["model"] = (model_id, kwargs)
+            return cls()
+
+    fake_transformers = ModuleType("transformers")
+    fake_transformers.AutoProcessor = FakeProcessor
+    fake_transformers.AutoModelForImageTextToText = FakeModel
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setattr(model_module, "DEVICE_PREF", "cpu")
+    monkeypatch.setattr(model_module, "TORCH_DTYPE_STR", "float16")
+    monkeypatch.setattr(model_module, "_TOKENIZER", None)
+    monkeypatch.setattr(model_module, "_MODEL", None)
+    monkeypatch.setattr(model_module, "_MODEL_LOAD_ERROR", None)
+
+    processor, loaded_model = model_module._load_model()
+
+    assert isinstance(processor, FakeProcessor)
+    assert isinstance(loaded_model, FakeModel)
+    assert calls["device"] == "cpu"
+    assert "device_map" not in calls["model"][1]
+
+
+def test_conversation_id_from_another_profile_is_not_reused(client, monkeypatch):
+    first = client.post("/api/user/profile", json={
+        "age_group": "Adult (26-60)", "country": "Japan", "language": "English",
+    }).json()["data"]["id"]
+    second = client.post("/api/user/profile", json={
+        "age_group": "Adult (26-60)", "country": "Japan", "language": "English",
+    }).json()["data"]["id"]
+
+    monkeypatch.setattr(routes, "get_model", lambda: (None, None))
+    monkeypatch.setattr(routes, "check_symptoms", lambda *args, **kwargs: "General information. Disclaimer.")
+    monkeypatch.setattr(routes, "ask_condition", lambda *args, **kwargs: "General information. Disclaimer.")
+
+    created = client.post("/api/conDET", json={
+        "symptoms": "A mild headache for a day", "user_profile_id": second,
+    }).json()
+    foreign_conversation_id = created["conversation_id"]
+
+    continued = client.post("/api/conASK", json={
+        "condition": "asthma",
+        "question": "What should I know?",
+        "user_profile_id": first,
+        "conversation_id": foreign_conversation_id,
+    }).json()
+
+    assert continued["conversation_id"] != foreign_conversation_id
+    foreign_detail = client.get(f"/api/conversations/{foreign_conversation_id}").json()["data"]
+    assert len(foreign_detail["messages"]) == 2

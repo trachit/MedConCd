@@ -11,7 +11,7 @@ conMED is a local medical information and education app. It pairs a FastAPI back
 
 ## Requirements
 
-- Python version supported by PyTorch on your platform (Python 3.15 CPU wheels were used for this setup)
+- Python 3.10–3.13 (use a version supported by the PyTorch wheel for your platform)
 - Node.js 20.19+ or 22.12+
 - Hugging Face access to `google/medgemma-1.5-4b-it` and an access token
 - A supported accelerator is recommended; model downloads and inference require substantial disk space and memory
@@ -23,31 +23,25 @@ python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 python -m pip install --upgrade pip
 python -m pip cache purge
-printf 'torch==2.15.0+cpu\n' > /tmp/conmed-torch-constraints.txt
-python -m pip install --no-cache-dir -r requirements.txt \
-  --constraint /tmp/conmed-torch-constraints.txt \
-  --extra-index-url https://download.pytorch.org/whl/cpu
-rm /tmp/conmed-torch-constraints.txt
+python -m pip install --no-cache-dir -r requirements.txt
 cp .env.example .env
 ```
 
-The install command selects a CPU-only PyTorch wheel to avoid downloading large CUDA libraries in disk-constrained environments. For GPU inference, install the PyTorch wheel matching your CUDA setup and platform instead.
+For GPU inference, install the PyTorch wheel matching your CUDA setup and platform. CPU-only installations can use the official PyTorch CPU wheel index to avoid downloading CUDA libraries.
 
-### Hugging Face credentials (separate private file)
+### Hugging Face credentials (backend only)
 
-1. Open `secrets/huggingface.env` in a text editor.
-2. Paste your Hugging Face User Access Token after `HF_TOKEN=`.
-3. Create a token at https://huggingface.co/settings/tokens with **Read** access.
-4. Make sure your Hugging Face account has been granted access to `google/medgemma-1.5-4b-it` and has accepted its model terms.
-5. Save the file, then start the backend as usual.
+1. Create a Hugging Face User Access Token at https://huggingface.co/settings/tokens with **Read** access.
+2. Make sure your account has access to `google/medgemma-1.5-4b-it` and has accepted its model terms.
+3. Set `HF_TOKEN` in your local root `.env` file or, preferably, in your hosting provider's server-side secret settings. Never set it in a `VITE_` frontend variable.
 
-Example:
+Example for a local `.env` file (do not commit this file):
 
 ```dotenv
 HF_TOKEN=hf_your_actual_token_here
 ```
 
-The backend loads this file automatically and passes the token directly to the Hugging Face Hub model loader. The token stays on the backend and is never sent to the React frontend. `secrets/huggingface.env` is excluded by `.gitignore`; do not commit it, upload it, or paste the token into chat. The ZIP intentionally contains an empty credentials file, not a working token.
+The backend reads this token and passes it to the Hugging Face Hub model loader. The token must never be sent to the React frontend, committed to source control, or pasted into chat. The repository contains only a placeholder example, not a usable credential.
 
 Adjust `MODEL_ID`, `DEVICE`, `TORCH_DTYPE`, `DATABASE_URL`, and `CORS_ORIGINS` in `.env` for your machine as needed. The default database is the local SQLite file `conmed.db`.
 
